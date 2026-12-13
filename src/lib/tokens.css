@@ -1,0 +1,97 @@
+:root,
+[data-theme="dark"] {
+  --bg: rgba(14, 14, 18, 0.82);
+  --bg-expanded: rgba(14, 14, 18, 0.96);
+  --bg-solid: #111116;
+  --surface: rgba(255, 255, 255, 0.065);
+  --surface-hover: rgba(255, 255, 255, 0.13);
+  --border: rgba(255, 255, 255, 0.14);
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --liquid-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.02) 45%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  --text: #f5f5f7;
+  --text-muted: #a8a8b3;
+  --accent: #ff6b4a;
+  --accent-text: #140806;
+  --warning: #f5b642;
+  --danger: #ff6b6b;
+
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-lg: 20px;
+  --text-xl: 28px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+
+  --motion-expand: 190ms cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-collapse: 140ms ease-in;
+}
+
+[data-theme="light"] {
+  --bg: rgba(246, 246, 250, 0.86);
+  --bg-expanded: rgba(248, 248, 252, 0.97);
+  --bg-solid: #f4f4f8;
+  --surface: rgba(255, 255, 255, 0.72);
+  --surface-hover: rgba(0, 0, 0, 0.07);
+  --border: rgba(0, 0, 0, 0.12);
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --liquid-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.65) 0%,
+    rgba(255, 255, 255, 0.15) 45%,
+    rgba(255, 255, 255, 0.4) 100%
+  );
+  --text: #18181b;
+  --text-muted: #52525b;
+  --accent: #d94426;
+  --accent-text: #ffffff;
+  --warning: #9a6200;
+  --danger: #c62828;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-expand: 0ms linear;
+    --motion-collapse: 0ms linear;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow: hidden;
+  user-select: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

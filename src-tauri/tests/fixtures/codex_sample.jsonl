@@ -1,0 +1,3 @@
+{"timestamp":"2026-12-13T11:00:00Z","model":"gpt-5-codex","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":400,"output_tokens":100,"cached_input_tokens":50}}}}
+not valid json
+{"timestamp":"2026-12-13T11:02:00Z","model":"gpt-5-codex","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":300,"cached_input_tokens":150}}}}

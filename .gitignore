@@ -1,0 +1,16 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+src-tauri/target/
+
+# Local databases & user data
+*.db
+*.db-shm
+*.db-wal
+
+# Environment & IDE
+.env
+.env.*
+.vscode/
+.DS_Store
+Thumbs.db
