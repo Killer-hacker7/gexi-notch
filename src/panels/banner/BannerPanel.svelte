@@ -43,6 +43,8 @@
     flex-direction: column;
     gap: var(--space-3);
     height: 100%;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   h2 {

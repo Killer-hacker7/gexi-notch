@@ -12,5 +12,6 @@ src-tauri/target/
 .env
 .env.*
 .vscode/
+.vs/
 .DS_Store
 Thumbs.db

@@ -130,6 +130,99 @@ pub async fn get_weather(
     get_weather_with_default(db, city_query, None, online_allowed, force_refresh).await
 }
 
+pub trait WeatherProvider: Send + Sync {
+    fn fetch_forecast<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        city_name: &'a str,
+        now: i64,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = anyhow::Result<WeatherForecast>> + Send + 'a>,
+    >;
+}
+
+/// Open-Meteo free-tier provider (non-commercial use only; swap this trait impl before commercial release).
+pub struct OpenMeteoProvider;
+
+impl WeatherProvider for OpenMeteoProvider {
+    fn fetch_forecast<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+        city_name: &'a str,
+        now: i64,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = anyhow::Result<WeatherForecast>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let encoded_city = crate::modules::links::encode_query_component(city_name);
+            let geo_url = format!(
+                "https://geocoding-api.open-meteo.com/v1/search?name={encoded_city}&count=1&language=en&format=json"
+            );
+            let geo: GeoResp = client
+                .get(&geo_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+
+            let place = geo
+                .results
+                .and_then(|mut r| r.drain(..).next())
+                .ok_or_else(|| anyhow::anyhow!("City not found: {city_name}"))?;
+
+            let forecast_url = format!(
+                "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=5",
+                place.latitude, place.longitude
+            );
+            let resp: ForecastResp = client
+                .get(&forecast_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+
+            let hourly = resp
+                .hourly
+                .time
+                .into_iter()
+                .zip(resp.hourly.temperature_2m)
+                .zip(resp.hourly.weather_code)
+                .take(8)
+                .map(|((time, temp_c), code)| HourlyPoint { time, temp_c, code })
+                .collect();
+
+            let daily = resp
+                .daily
+                .time
+                .into_iter()
+                .zip(resp.daily.temperature_2m_min)
+                .zip(resp.daily.temperature_2m_max)
+                .zip(resp.daily.weather_code)
+                .map(|(((date, min_c), max_c), code)| DailyPoint {
+                    date,
+                    min_c,
+                    max_c,
+                    code,
+                })
+                .collect();
+
+            Ok(WeatherForecast {
+                city: place.name,
+                current_temp_c: resp.current.temperature_2m,
+                wind_kmh: resp.current.wind_speed_10m,
+                weather_code: resp.current.weather_code,
+                hourly,
+                daily,
+                fetched_at: now,
+                from_cache: false,
+                attribution: "Weather data by Open-Meteo.com (non-commercial)".to_string(),
+            })
+        })
+    }
+}
+
 pub async fn get_weather_with_default(
     db: &Db,
     city_query: Option<String>,
@@ -176,71 +269,8 @@ pub async fn get_weather_with_default(
         },
     };
 
-    let encoded_city = crate::modules::links::encode_query_component(&city_name);
-    let geo_url = format!(
-        "https://geocoding-api.open-meteo.com/v1/search?name={encoded_city}&count=1&language=en&format=json"
-    );
-    let geo: GeoResp = client
-        .get(&geo_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let place = geo
-        .results
-        .and_then(|mut r| r.drain(..).next())
-        .ok_or_else(|| anyhow::anyhow!("City not found: {city_name}"))?;
-
-    let forecast_url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=5",
-        place.latitude, place.longitude
-    );
-    let resp: ForecastResp = client
-        .get(&forecast_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let hourly = resp
-        .hourly
-        .time
-        .into_iter()
-        .zip(resp.hourly.temperature_2m)
-        .zip(resp.hourly.weather_code)
-        .take(8)
-        .map(|((time, temp_c), code)| HourlyPoint { time, temp_c, code })
-        .collect();
-
-    let daily = resp
-        .daily
-        .time
-        .into_iter()
-        .zip(resp.daily.temperature_2m_min)
-        .zip(resp.daily.temperature_2m_max)
-        .zip(resp.daily.weather_code)
-        .map(|(((date, min_c), max_c), code)| DailyPoint {
-            date,
-            min_c,
-            max_c,
-            code,
-        })
-        .collect();
-
-    let forecast = WeatherForecast {
-        city: place.name,
-        current_temp_c: resp.current.temperature_2m,
-        wind_kmh: resp.current.wind_speed_10m,
-        weather_code: resp.current.weather_code,
-        hourly,
-        daily,
-        fetched_at: now,
-        from_cache: false,
-        attribution: "Weather data by Open-Meteo.com (non-commercial)".to_string(),
-    };
+    let provider = OpenMeteoProvider;
+    let forecast = provider.fetch_forecast(&client, &city_name, now).await?;
 
     let serialized = serde_json::to_string(&forecast)?;
     db.with_conn(|conn| {

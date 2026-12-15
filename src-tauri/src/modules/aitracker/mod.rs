@@ -10,13 +10,6 @@ use crate::core::db::Db;
 use crate::core::module::{Module, ModuleCtx, ModuleHandle};
 use crate::core::settings::AiSourcesConfig;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AiSourceKind {
-    Claude,
-    Codex,
-    Antigravity,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct AiToolConnection {
     pub id: String,
@@ -26,6 +19,9 @@ pub struct AiToolConnection {
     pub default_path: String,
     pub detected: bool,
     pub file_count: usize,
+    pub supports_tokens: bool,
+    pub status_note: String,
+    pub checked_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +41,272 @@ pub struct AiTrackerReport {
     pub rows: Vec<AiDailySummary>,
     pub skipped_lines: u64,
     pub total_estimated_usd: f64,
+}
+
+pub struct ProviderDetection {
+    pub active_path: String,
+    pub default_path: String,
+    pub detected: bool,
+    pub file_count: usize,
+    pub supports_tokens: bool,
+    pub status_note: String,
+    pub checked_paths: Vec<String>,
+}
+
+/// Extensible provider interface for local AI tool log sources.
+/// To add a new provider: implement `AiProvider` and register it in `all_providers()`.
+pub trait AiProvider: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    fn candidate_paths(&self) -> Vec<PathBuf>;
+    fn collect_files(&self, root: &Path) -> Vec<PathBuf>;
+    fn ingest_file(&self, db: &Db, path: &Path) -> anyhow::Result<u64>;
+
+    fn detect(&self, custom_path: Option<&str>) -> ProviderDetection {
+        let candidates = self.candidate_paths();
+        let default_path = candidates
+            .first()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let trimmed_custom = custom_path.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(custom) = trimmed_custom {
+            let p = PathBuf::from(custom);
+            let checked = vec![custom.to_string()];
+            if !p.exists() {
+                return ProviderDetection {
+                    active_path: custom.to_string(),
+                    default_path,
+                    detected: false,
+                    file_count: 0,
+                    supports_tokens: true,
+                    status_note: format!("Path not found: {custom}"),
+                    checked_paths: checked,
+                };
+            }
+            let files = self.collect_files(&p);
+            let supports = !files.is_empty();
+            let note = if files.is_empty() {
+                format!("Folder exists, but no readable token logs found in {custom}")
+            } else {
+                format!("Found {} log file(s) in {custom}", files.len())
+            };
+            return ProviderDetection {
+                active_path: custom.to_string(),
+                default_path,
+                detected: true,
+                file_count: files.len(),
+                supports_tokens: supports,
+                status_note: note,
+                checked_paths: checked,
+            };
+        }
+
+        let checked_paths: Vec<String> = candidates
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+
+        // First pass: prefer a candidate path that exists AND has parseable files.
+        for cand in &candidates {
+            if cand.exists() {
+                let files = self.collect_files(cand);
+                if !files.is_empty() {
+                    let s = cand.to_string_lossy().to_string();
+                    return ProviderDetection {
+                        active_path: s.clone(),
+                        default_path,
+                        detected: true,
+                        file_count: files.len(),
+                        supports_tokens: true,
+                        status_note: format!("Found {} log file(s) in {s}", files.len()),
+                        checked_paths,
+                    };
+                }
+            }
+        }
+
+        // Second pass: if a candidate directory exists without token logs, report honestly.
+        for cand in &candidates {
+            if cand.exists() {
+                let s = cand.to_string_lossy().to_string();
+                return ProviderDetection {
+                    active_path: s.clone(),
+                    default_path,
+                    detected: true,
+                    file_count: 0,
+                    supports_tokens: false,
+                    status_note: format!(
+                        "Detected {s}, but no token-usage logs were found there yet"
+                    ),
+                    checked_paths,
+                };
+            }
+        }
+
+        let summary = if checked_paths.is_empty() {
+            "No path configured".to_string()
+        } else {
+            format!("Checked: {}", checked_paths.join(", "))
+        };
+        ProviderDetection {
+            active_path: default_path.clone(),
+            default_path,
+            detected: false,
+            file_count: 0,
+            supports_tokens: true,
+            status_note: summary,
+            checked_paths,
+        }
+    }
+}
+
+struct ClaudeProvider;
+struct CodexProvider;
+struct AntigravityProvider;
+struct CustomJsonlProvider;
+
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).map(PathBuf::from)
+}
+
+impl AiProvider for ClaudeProvider {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn name(&self) -> &'static str {
+        "Claude Code / Desktop"
+    }
+
+    fn candidate_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(home) = env_dir("USERPROFILE") {
+            out.push(home.join(".claude").join("projects"));
+        }
+        if let Some(appdata) = env_dir("APPDATA") {
+            out.push(appdata.join("Claude").join("projects"));
+            out.push(appdata.join("Claude").join("logs"));
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            out.push(local.join("Claude"));
+        }
+        out
+    }
+
+    fn collect_files(&self, root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        collect_jsonl_files(root, &mut out);
+        out
+    }
+
+    fn ingest_file(&self, db: &Db, path: &Path) -> anyhow::Result<u64> {
+        ingest_claude_file(db, path)
+    }
+}
+
+impl AiProvider for CodexProvider {
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
+
+    fn candidate_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(home) = env_dir("USERPROFILE") {
+            out.push(home.join(".codex").join("sessions"));
+        }
+        if let Some(appdata) = env_dir("APPDATA") {
+            out.push(appdata.join("Codex").join("sessions"));
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            out.push(local.join("Codex").join("sessions"));
+        }
+        out
+    }
+
+    fn collect_files(&self, root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        collect_jsonl_files(root, &mut out);
+        out
+    }
+
+    fn ingest_file(&self, db: &Db, path: &Path) -> anyhow::Result<u64> {
+        ingest_codex_file(db, path)
+    }
+}
+
+impl AiProvider for AntigravityProvider {
+    fn id(&self) -> &'static str {
+        "antigravity"
+    }
+
+    fn name(&self) -> &'static str {
+        "Antigravity"
+    }
+
+    fn candidate_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(home) = env_dir("USERPROFILE") {
+            let agy = home.join(".gemini").join("antigravity");
+            out.push(agy.join("brain"));
+            out.push(agy.join("conversations"));
+            out.push(agy.join("logs"));
+        }
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            out.push(local.join("Antigravity"));
+        }
+        if let Some(appdata) = env_dir("APPDATA") {
+            out.push(appdata.join("Antigravity"));
+        }
+        out
+    }
+
+    fn collect_files(&self, root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        collect_antigravity_transcripts(root, &mut out);
+        out
+    }
+
+    fn ingest_file(&self, db: &Db, path: &Path) -> anyhow::Result<u64> {
+        ingest_antigravity_file(db, path)
+    }
+}
+
+impl AiProvider for CustomJsonlProvider {
+    fn id(&self) -> &'static str {
+        "custom"
+    }
+
+    fn name(&self) -> &'static str {
+        "Custom AI Folder"
+    }
+
+    fn candidate_paths(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn collect_files(&self, root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        collect_jsonl_files(root, &mut out);
+        out
+    }
+
+    fn ingest_file(&self, db: &Db, path: &Path) -> anyhow::Result<u64> {
+        ingest_custom_file(db, path)
+    }
+}
+
+fn all_providers() -> Vec<Box<dyn AiProvider>> {
+    vec![
+        Box::new(ClaudeProvider),
+        Box::new(CodexProvider),
+        Box::new(AntigravityProvider),
+        Box::new(CustomJsonlProvider),
+    ]
 }
 
 fn estimate_cost_usd(
@@ -90,6 +352,14 @@ fn collect_jsonl_files(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AiSourceKind {
+    Claude,
+    Codex,
+    Antigravity,
+    Custom,
+}
+
 pub fn ingest_claude_file(db: &Db, path: &Path) -> anyhow::Result<u64> {
     ingest_file(db, path, AiSourceKind::Claude)
 }
@@ -100,6 +370,10 @@ pub fn ingest_codex_file(db: &Db, path: &Path) -> anyhow::Result<u64> {
 
 pub fn ingest_antigravity_file(db: &Db, path: &Path) -> anyhow::Result<u64> {
     ingest_file(db, path, AiSourceKind::Antigravity)
+}
+
+pub fn ingest_custom_file(db: &Db, path: &Path) -> anyhow::Result<u64> {
+    ingest_file(db, path, AiSourceKind::Custom)
 }
 
 fn ingest_file(db: &Db, path: &Path, kind: AiSourceKind) -> anyhow::Result<u64> {
@@ -289,6 +563,35 @@ fn ingest_file(db: &Db, path: &Path, kind: AiSourceKind) -> anyhow::Result<u64> 
                     upsert_daily(conn, &date, "claude", &model, d_in, d_out, d_cr, d_cw)
                 })?;
             }
+            AiSourceKind::Custom => {
+                let usage = val
+                    .pointer("/usage")
+                    .or_else(|| val.pointer("/message/usage"))
+                    .unwrap_or(&val);
+                let d_in = usage
+                    .get("input_tokens")
+                    .or_else(|| usage.get("prompt_tokens"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let d_out = usage
+                    .get("output_tokens")
+                    .or_else(|| usage.get("completion_tokens"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                if d_in == 0 && d_out == 0 {
+                    continue;
+                }
+                let date = extract_date(&val);
+                let model = val
+                    .get("model")
+                    .or_else(|| val.pointer("/message/model"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("custom")
+                    .to_string();
+                db.with_conn(|conn| {
+                    upsert_daily(conn, &date, "custom", &model, d_in, d_out, 0, 0)
+                })?;
+            }
         }
     }
 
@@ -311,6 +614,7 @@ fn ingest_file(db: &Db, path: &Path, kind: AiSourceKind) -> anyhow::Result<u64> 
 
 fn extract_date(val: &serde_json::Value) -> String {
     val.get("timestamp")
+        .or_else(|| val.get("created_at"))
         .and_then(|v| v.as_str())
         .and_then(|s| s.get(0..10))
         .map(str::to_string)
@@ -341,15 +645,6 @@ fn upsert_daily(
     Ok(())
 }
 
-fn default_tool_dir(kind: AiSourceKind) -> Option<PathBuf> {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
-    Some(match kind {
-        AiSourceKind::Claude => home.join(".claude").join("projects"),
-        AiSourceKind::Codex => home.join(".codex").join("sessions"),
-        AiSourceKind::Antigravity => home.join(".gemini").join("antigravity").join("brain"),
-    })
-}
-
 fn collect_antigravity_transcripts(root: &Path, out: &mut Vec<PathBuf>) {
     let mut all = Vec::new();
     collect_jsonl_files(root, &mut all);
@@ -360,68 +655,33 @@ fn collect_antigravity_transcripts(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn resolve_dir(custom: &Option<String>, kind: AiSourceKind) -> (String, String) {
-    let def = default_tool_dir(kind)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let active = custom
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| def.clone());
-    (active, def)
+fn provider_config<'a>(cfg: &'a AiSourcesConfig, id: &str) -> (bool, &'a Option<String>) {
+    match id {
+        "claude" => (cfg.claude_enabled, &cfg.claude_path),
+        "codex" => (cfg.codex_enabled, &cfg.codex_path),
+        "antigravity" => (cfg.antigravity_enabled, &cfg.antigravity_path),
+        "custom" => (cfg.custom_enabled, &cfg.custom_path),
+        _ => (false, &cfg.custom_path),
+    }
 }
 
 pub fn list_connections(cfg: &AiSourcesConfig) -> Vec<AiToolConnection> {
-    let specs = [
-        (
-            "claude",
-            "Claude Code",
-            cfg.claude_enabled,
-            &cfg.claude_path,
-            AiSourceKind::Claude,
-        ),
-        (
-            "codex",
-            "Codex",
-            cfg.codex_enabled,
-            &cfg.codex_path,
-            AiSourceKind::Codex,
-        ),
-        (
-            "antigravity",
-            "Antigravity",
-            cfg.antigravity_enabled,
-            &cfg.antigravity_path,
-            AiSourceKind::Antigravity,
-        ),
-    ];
-
-    specs
+    all_providers()
         .into_iter()
-        .map(|(id, name, enabled, custom, kind)| {
-            let (path, default_path) = resolve_dir(custom, kind);
-            let p = PathBuf::from(&path);
-            let detected = !path.is_empty() && p.exists();
-            let file_count = if detected {
-                let mut files = Vec::new();
-                if kind == AiSourceKind::Antigravity {
-                    collect_antigravity_transcripts(&p, &mut files);
-                } else {
-                    collect_jsonl_files(&p, &mut files);
-                }
-                files.len()
-            } else {
-                0
-            };
+        .map(|provider| {
+            let (enabled, custom_path) = provider_config(cfg, provider.id());
+            let det = provider.detect(custom_path.as_deref());
             AiToolConnection {
-                id: id.to_string(),
-                name: name.to_string(),
+                id: provider.id().to_string(),
+                name: provider.name().to_string(),
                 enabled,
-                path,
-                default_path,
-                detected,
-                file_count,
+                path: det.active_path,
+                default_path: det.default_path,
+                detected: det.detected,
+                file_count: det.file_count,
+                supports_tokens: det.supports_tokens,
+                status_note: det.status_note,
+                checked_paths: det.checked_paths,
             }
         })
         .collect()
@@ -429,47 +689,22 @@ pub fn list_connections(cfg: &AiSourcesConfig) -> Vec<AiToolConnection> {
 
 pub fn scan_with_config(db: &Db, cfg: &AiSourcesConfig) -> u64 {
     let mut skipped = 0u64;
-    if cfg.claude_enabled {
-        let (path, _) = resolve_dir(&cfg.claude_path, AiSourceKind::Claude);
-        if !path.is_empty() {
-            let mut files = Vec::new();
-            collect_jsonl_files(Path::new(&path), &mut files);
-            for f in files {
-                if let Ok(s) = ingest_claude_file(db, &f) {
-                    skipped += s;
-                }
-            }
+    for provider in all_providers() {
+        let (enabled, custom_path) = provider_config(cfg, provider.id());
+        if !enabled {
+            continue;
         }
-    }
-    if cfg.codex_enabled {
-        let (path, _) = resolve_dir(&cfg.codex_path, AiSourceKind::Codex);
-        if !path.is_empty() {
-            let mut files = Vec::new();
-            collect_jsonl_files(Path::new(&path), &mut files);
-            for f in files {
-                if let Ok(s) = ingest_codex_file(db, &f) {
-                    skipped += s;
-                }
-            }
+        let det = provider.detect(custom_path.as_deref());
+        if !det.detected || det.file_count == 0 {
+            continue;
         }
-    }
-    if cfg.antigravity_enabled {
-        let (path, _) = resolve_dir(&cfg.antigravity_path, AiSourceKind::Antigravity);
-        if !path.is_empty() {
-            let mut files = Vec::new();
-            collect_antigravity_transcripts(Path::new(&path), &mut files);
-            for f in files {
-                if let Ok(s) = ingest_antigravity_file(db, &f) {
-                    skipped += s;
-                }
+        for f in provider.collect_files(Path::new(&det.active_path)) {
+            if let Ok(s) = provider.ingest_file(db, &f) {
+                skipped += s;
             }
         }
     }
     skipped
-}
-
-pub fn scan_default_logs(db: &Db) -> u64 {
-    scan_with_config(db, &AiSourcesConfig::default())
 }
 
 pub fn get_report(db: &Db, skipped_lines: u64) -> anyhow::Result<AiTrackerReport> {
@@ -527,19 +762,40 @@ impl Module for AitrackerModule {
     }
 
     fn description(&self) -> &'static str {
-        "Local Claude Code and Codex token & estimated spend tracker"
+        "Local Claude Code, Codex, and Antigravity token & estimated spend tracker"
     }
 
     fn start(&self, ctx: ModuleCtx) -> anyhow::Result<ModuleHandle> {
-        let skipped = scan_default_logs(&ctx.db);
+        let initial_cfg = ctx.settings.get().ai_sources;
+        let skipped = scan_with_config(&ctx.db, &initial_cfg);
         self.skipped_counter.fetch_add(skipped, Ordering::Relaxed);
 
         let db = ctx.db.clone();
+        let settings = Arc::clone(&ctx.settings);
         let counter = Arc::clone(&self.skipped_counter);
+        let rx = std::sync::Mutex::new(ctx.bus.subscribe());
+        let panel_open = std::sync::atomic::AtomicBool::new(false);
         let job = ctx
             .scheduler
             .schedule_interval(Duration::from_secs(30), move || {
-                let s = scan_default_logs(&db);
+                if let Ok(mut rx_guard) = rx.lock() {
+                    while let Ok(ev) = rx_guard.try_recv() {
+                        match ev {
+                            crate::core::bus::AppEvent::PanelShown => {
+                                panel_open.store(true, Ordering::Relaxed);
+                            }
+                            crate::core::bus::AppEvent::PanelHidden => {
+                                panel_open.store(false, Ordering::Relaxed);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !panel_open.load(Ordering::Relaxed) {
+                    return;
+                }
+                let cfg = settings.get().ai_sources;
+                let s = scan_with_config(&db, &cfg);
                 if s > 0 {
                     counter.fetch_add(s, Ordering::Relaxed);
                 }
@@ -581,7 +837,6 @@ mod tests {
             .iter()
             .find(|r| r.tool == "claude")
             .expect("claude row");
-        // Hand count: c1 (1000 in, 250 out, 500 cr, 100 cw) deduplicated + c2 (500 in, 150 out)
         assert_eq!(claude.input, 1500);
         assert_eq!(claude.output, 400);
         assert_eq!(claude.cache_read, 500);
@@ -592,7 +847,6 @@ mod tests {
             .iter()
             .find(|r| r.tool == "codex")
             .expect("codex row");
-        // Hand count: cumulative 400->1000 in, 100->300 out, 50->150 cr
         assert_eq!(codex.input, 1000);
         assert_eq!(codex.output, 300);
         assert_eq!(codex.cache_read, 150);
@@ -601,41 +855,38 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_transcript_tokens_are_parsed_and_deduplicated() {
+    fn antigravity_fixture_tokens_are_parsed_and_deduplicated() {
         let dir = std::env::temp_dir().join(format!("gexi_agy_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let db = Db::open_at(dir.join("gexi.db")).expect("db open");
 
-        let transcript = dir.join("transcript.jsonl");
-        std::fs::write(
-            &transcript,
-            concat!(
-                "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-13T08:00:00Z\"}\n",
-                "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-13T08:00:05Z\",\"model\":\"gemini-4-hydrogen-medium\",\"input_tokens\":1000,\"cache_read_tokens\":200,\"output_tokens\":150}\n"
-            ),
-        )
-        .expect("write transcript");
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let agy_fx = manifest.join("tests/fixtures/antigravity_sample.jsonl");
 
-        assert_eq!(
-            ingest_antigravity_file(&db, &transcript).expect("ingest"),
-            0
-        );
-        assert_eq!(
-            ingest_antigravity_file(&db, &transcript).expect("re-ingest"),
-            0
-        );
+        let skipped = ingest_antigravity_file(&db, &agy_fx).expect("ingest");
+        assert_eq!(skipped, 1, "expected 1 malformed line skipped");
+        assert_eq!(ingest_antigravity_file(&db, &agy_fx).expect("re-ingest"), 0);
 
-        let report = get_report(&db, 0).expect("report");
+        let report = get_report(&db, skipped).expect("report");
         let agy = report
             .rows
             .iter()
             .find(|r| r.tool == "antigravity")
             .expect("antigravity row");
-        assert_eq!(agy.input, 1000);
-        assert_eq!(agy.output, 150);
-        assert_eq!(agy.cache_read, 200);
+        // step 1 (deduped: 1200 in, 180 out, 300 cr) + step 3 (800 in, 70 out, 0 cr)
+        assert_eq!(agy.input, 2000);
+        assert_eq!(agy.output, 250);
+        assert_eq!(agy.cache_read, 300);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_detection_reports_honestly() {
+        let provider = AntigravityProvider;
+        let missing = provider.detect(Some("C:\\definitely_missing_gexi_path_12345"));
+        assert!(!missing.detected);
+        assert!(missing.status_note.contains("Path not found"));
     }
 }

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use sysinfo::{Disks, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
 use crate::core::bus::AppEvent;
 use crate::core::module::{Module, ModuleCtx, ModuleHandle};
@@ -35,7 +35,11 @@ impl SysmonEngine {
     pub fn set_panel_open(&self, open: bool) {
         self.panel_open.store(open, Ordering::SeqCst);
         if open && self.snapshot().samples.is_empty() {
-            let mut sys = System::new_all();
+            let mut sys = System::new_with_specifics(
+                RefreshKind::nothing()
+                    .with_cpu(CpuRefreshKind::everything())
+                    .with_memory(MemoryRefreshKind::everything()),
+            );
             sys.refresh_cpu_usage();
             sys.refresh_memory();
             let used = sys.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -108,7 +112,11 @@ impl Module for SysmonModule {
 
     fn start(&self, ctx: ModuleCtx) -> anyhow::Result<ModuleHandle> {
         let rx = Mutex::new(ctx.bus.subscribe());
-        let sys = Arc::new(Mutex::new(System::new_all()));
+        let sys = Arc::new(Mutex::new(System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        )));
         let disks = Arc::new(Mutex::new(Disks::new_with_refreshed_list()));
         let engine = self.engine.clone();
         let bus = ctx.bus.clone();

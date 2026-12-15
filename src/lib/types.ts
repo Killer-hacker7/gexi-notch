@@ -454,9 +454,13 @@ export function shelfConvertImage(sourcePath: string, targetExt: string): Promis
 export interface TransferInfo {
   active: boolean;
   url: string;
+  alternate_urls: string[];
   qr_svg: string;
   receive_dir: string;
   pin_required: boolean;
+  locked: boolean;
+  share_count: number;
+  received_files: string[];
   warning: string;
 }
 
@@ -475,18 +479,33 @@ export function transferInfo(): Promise<TransferInfo | null> {
   return invoke("transfer_info");
 }
 
+export function transferSelectUrl(url: string): Promise<TransferInfo> {
+  return invoke("transfer_select_url", { url });
+}
+
+export function transferOpenReceiveDir(): Promise<void> {
+  return invoke("transfer_open_receive_dir");
+}
+
+export function transferTestConnection(): Promise<string> {
+  return invoke("transfer_test_connection");
+}
+
 export interface MediaTrackInfo {
   title: string;
   artist: string;
   playing: boolean;
   has_session: boolean;
+  position_secs: number | null;
+  duration_secs: number | null;
+  volume_percent: number | null;
 }
 
 export function mediaGet(): Promise<MediaTrackInfo> {
   return invoke("media_get");
 }
 
-export function mediaControl(action: "play_pause" | "next" | "previous"): Promise<MediaTrackInfo> {
+export function mediaControl(action: string): Promise<MediaTrackInfo> {
   return invoke("media_control", { action });
 }
 
@@ -515,6 +534,9 @@ export interface AiToolConnection {
   default_path: string;
   detected: boolean;
   file_count: number;
+  supports_tokens: boolean;
+  status_note: string;
+  checked_paths: string[];
 }
 
 export function aitrackerReport(): Promise<AiTrackerReport> {

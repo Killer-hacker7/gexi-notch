@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import NotchEyes from "../lib/NotchEyes.svelte";
+  import NotchPet from "../lib/NotchPet.svelte";
   import ToolIcon from "../lib/ToolIcon.svelte";
   import {
     hardwareBattery,
@@ -305,7 +306,9 @@
 
         <div class="header-right">
           {#if petEnabled}
-            <span class="pet" aria-hidden="true" title="Gexi companion">◈</span>
+            <span class="pet" title="Gexi companion">
+              <NotchPet size={20} />
+            </span>
           {/if}
           {#if hw}
             <span class="battery-pill tabular" title="Battery status">
@@ -948,6 +951,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    min-height: 0;
   }
 
   .card-head {

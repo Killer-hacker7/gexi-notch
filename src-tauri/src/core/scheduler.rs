@@ -8,6 +8,7 @@ struct ScheduledJob {
     next_run: Instant,
     interval: Option<Duration>,
     cancelled: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
     task: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -62,6 +63,7 @@ impl Scheduler {
             next_run: Instant::now() + interval,
             interval: Some(interval),
             cancelled: Arc::clone(&cancelled),
+            running: Arc::new(AtomicBool::new(false)),
             task: Arc::new(task),
         };
 
@@ -115,7 +117,18 @@ impl Scheduler {
 
             for mut job in guard.drain(..) {
                 if job.next_run <= now {
-                    to_run.push((Arc::clone(&job.cancelled), Arc::clone(&job.task)));
+                    if !job.cancelled.load(Ordering::SeqCst)
+                        && job
+                            .running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        to_run.push((
+                            Arc::clone(&job.cancelled),
+                            Arc::clone(&job.running),
+                            Arc::clone(&job.task),
+                        ));
+                    }
                     if let Some(interval) = job.interval {
                         job.next_run = now + interval;
                         remaining.push(job);
@@ -128,10 +141,19 @@ impl Scheduler {
             *guard = remaining;
         }
 
-        for (cancelled, task) in to_run {
-            if !cancelled.load(Ordering::SeqCst) {
-                task();
-            }
+        for (cancelled, running, task) in to_run {
+            tokio::task::spawn_blocking(move || {
+                struct ResetOnDrop(Arc<AtomicBool>);
+                impl Drop for ResetOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::SeqCst);
+                    }
+                }
+                let _guard = ResetOnDrop(running);
+                if !cancelled.load(Ordering::SeqCst) {
+                    task();
+                }
+            });
         }
     }
 }
@@ -161,6 +183,39 @@ mod tests {
         assert_eq!(
             count_before_drop, count_after_drop,
             "job must not fire after JobHandle is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_job_does_not_delay_fast_job_and_never_overlaps() {
+        let scheduler = Scheduler::start();
+        let fast_hits = Arc::new(AtomicUsize::new(0));
+        let slow_active = Arc::new(AtomicUsize::new(0));
+        let max_concurrent = Arc::new(AtomicUsize::new(0));
+
+        let slow_active_c = Arc::clone(&slow_active);
+        let max_concurrent_c = Arc::clone(&max_concurrent);
+        let _slow = scheduler.schedule_interval(Duration::from_millis(15), move || {
+            let cur = slow_active_c.fetch_add(1, Ordering::SeqCst) + 1;
+            max_concurrent_c.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(90));
+            slow_active_c.fetch_sub(1, Ordering::SeqCst);
+        });
+
+        let fast_hits_c = Arc::clone(&fast_hits);
+        let _fast = scheduler.schedule_interval(Duration::from_millis(20), move || {
+            fast_hits_c.fetch_add(1, Ordering::SeqCst);
+        });
+
+        tokio::time::sleep(Duration::from_millis(130)).await;
+        assert!(
+            fast_hits.load(Ordering::SeqCst) >= 4,
+            "fast job should not be delayed by slow job"
+        );
+        assert_eq!(
+            max_concurrent.load(Ordering::SeqCst),
+            1,
+            "slow job runs must never overlap"
         );
     }
 }

@@ -4,6 +4,7 @@ pub mod banner;
 pub mod calendar;
 pub mod clipboard;
 pub mod convert_units;
+#[cfg(debug_assertions)]
 pub mod dummy;
 pub mod edgelight;
 pub mod eyes;
@@ -28,6 +29,7 @@ use crate::modules::banner::BannerModule;
 use crate::modules::calendar::CalendarModule;
 use crate::modules::clipboard::ClipboardModule;
 use crate::modules::convert_units::ConvertUnitsModule;
+#[cfg(debug_assertions)]
 use crate::modules::dummy::DummyModule;
 use crate::modules::edgelight::EdgelightModule;
 use crate::modules::eyes::EyesModule;
@@ -50,7 +52,7 @@ pub fn all_modules(
     ai_skipped: Arc<AtomicU64>,
     fullscreen_hidden: Arc<AtomicBool>,
 ) -> Vec<Arc<dyn Module>> {
-    vec![
+    let mut list: Vec<Arc<dyn Module>> = vec![
         Arc::new(ClipboardModule),
         Arc::new(NotesModule),
         Arc::new(LinksModule),
@@ -77,6 +79,8 @@ pub fn all_modules(
         Arc::new(EdgelightModule),
         Arc::new(EyesModule { fullscreen_hidden }),
         Arc::new(PetModule),
-        Arc::new(DummyModule),
-    ]
+    ];
+    #[cfg(debug_assertions)]
+    list.push(Arc::new(DummyModule));
+    list
 }

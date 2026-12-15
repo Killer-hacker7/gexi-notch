@@ -152,6 +152,8 @@
     grid-template-columns: repeat(2, 1fr);
     gap: var(--space-3);
     height: 100%;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .clock-card,

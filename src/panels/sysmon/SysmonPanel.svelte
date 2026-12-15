@@ -141,6 +141,8 @@
     flex-direction: column;
     gap: var(--space-2);
     height: 100%;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .hw-row {

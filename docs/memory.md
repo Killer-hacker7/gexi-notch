@@ -22,11 +22,13 @@ The agent reads this before each task and updates it after. Keep it short. Remov
 - Is the name "Gexi" clear of trademarks and existing apps?
 
 ## Pitfalls to remember
-- Open-Meteo's free tier is for non-commercial use only.
+- Open-Meteo's free tier is for non-commercial use only (**blocker for selling the app**; isolated behind `WeatherProvider` trait in `modules/weather/mod.rs` so it can be swapped).
 - AI log formats can change; keep fixtures.
 - Claude Code removes old transcripts, so save daily totals.
 - `Get-CimInstance` can fail in restricted environments; `scripts/measure-idle.ps1` uses `CreateToolhelp32Snapshot` via P/Invoke instead.
 - `Scheduler::new()` returns `(Scheduler, driver)` so the caller spawns the driver on `tauri::async_runtime` in `setup()` (where no Tokio runtime is entered yet).
+- `Scheduler::fire_due_jobs` dispatches jobs via `spawn_blocking` with a per-job non-overlap guard so blocking WinRT/disk calls never stall other jobs.
+- `npm.ps1` can be blocked by PowerShell execution policy; use `npm.cmd`. Rust builds require MSVC `vcvars64.bat` in `PATH`.
 
 ## Measurements
 | Date | Build | Idle CPU | Private memory | Notes |
@@ -52,3 +54,4 @@ The agent reads this before each task and updates it after. Keep it short. Remov
 - 2026-12-13: Completed Phase 7 features: `edgelight` (click-through `WS_EX_TRANSPARENT` screen-edge glow on active timer/music, amber in final 60s), `eyes` (30 Hz cursor-tracking eyes, off by default), `pet` (reduced-motion-aware companion), Start with Windows (`HKCU\...\Run`), JSON data export, and full data delete. All 25 `cargo test` unit tests, `clippy`, `fmt`, `svelte-check`, and release build pass; idle CPU 0.195%, private memory 16.29 MB.
 - 2026-12-13: Redesigned Gexi UI in `docs/design.md` and code: dark glass tokens with coral-orange accent (`#FF6B4A`/`#D94426`), Windows Acrylic effect (`EffectsBuilder`), header (icon/title/subtitle + battery/settings/close), horizontal bottom icon dock (wheel scroll, hidden scrollbar, light circle selection, hover tooltip, `+` Settings button), 2-column/pill-segmented panel styling, and 4 original SVG Notch Eyes (`pill`, `cartoon`, `iris`, `cat`) with near-cursor pupil widening and Settings preview picker. All 25 `cargo test` unit tests, `clippy`, `fmt`, `svelte-check`, and release build pass; idle CPU 0.104%, private memory 4.52 MB.
 - 2026-12-13: Polished expanded legibility (`--bg-expanded`), solid area-filled `SysmonPanel` graphs with immediate initial sample, smooth click/tab transitions, island-edge lighting (`Glow`/`Pulse`/`Wave`/`Spectrum` in `Notch.svelte`, removing the full-screen `edgelight` overlay window), redesigned `Settings.svelte` on solid dark background (`--bg-solid`), and fixed `TransferPanel` tab-switch stop. All checks pass; idle CPU 0.208%, private memory 13.59 MB.
+- 2026-12-15: Hardened `transfer` (adapter-ranked LAN IP, narrow port range, `tokio::fs` async upload, Windows-safe `sanitize_filename`, `getrandom` 128-bit token, HTML escaping, `HttpOnly` cookie + `x-gexi-pin` auth, per-IP lockout, `XMLHttpRequest` progress), fixed panel scrolling across `Notch.svelte` and `src/panels/*`, refactored `aitracker` into `AiProvider` trait with multi-path detection + `antigravity_sample.jsonl` fixture, updated `Scheduler` to `spawn_blocking` with non-overlap guard, gated `Media`/`Eyes`/`AiTracker` polling on visibility, added `NotchPet` SVG, cleaned up `edgelight` dead window & debug-only `DummyModule`, added media timeline/seek/volume, isolated `WeatherProvider`, and added `.github/workflows/ci.yml`.

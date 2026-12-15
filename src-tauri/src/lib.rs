@@ -294,7 +294,7 @@ fn settings_update_edgelight_style(
         })
         .map_err(|e| e.to_string())?;
     let _ = app.emit("settings://updated", &updated);
-    sync_edgelight_window(&app);
+    sync_edgelight_state(&app);
     Ok(updated)
 }
 
@@ -773,6 +773,46 @@ fn transfer_info(state: tauri::State<'_, AppState>) -> Option<modules::transfer:
 }
 
 #[tauri::command]
+fn transfer_select_url(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<modules::transfer::TransferInfo, String> {
+    state
+        .transfer_engine
+        .select_url(&url)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn transfer_open_receive_dir() -> Result<(), String> {
+    let dir = modules::transfer::default_receive_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    platform::open_folder_in_explorer(&dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn transfer_test_connection(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let Some(info) = state.transfer_engine.info() else {
+        return Err("No active transfer session".to_string());
+    };
+    let ping_url = format!("{}ping", info.url);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&ping_url)
+        .send()
+        .await
+        .map_err(|e| format!("Local server unreachable at {}: {e}", info.url))?;
+    if resp.status().is_success() {
+        Ok(format!("Local server reachable at {}", info.url))
+    } else {
+        Err(format!("Server returned status {}", resp.status()))
+    }
+}
+
+#[tauri::command]
 async fn media_get() -> platform::MediaTrackInfo {
     platform::read_media_session()
 }
@@ -810,6 +850,11 @@ fn aitracker_set_connection(
     path: Option<String>,
 ) -> Result<Vec<modules::aitracker::AiToolConnection>, String> {
     let cleaned_path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    if let Some(ref p) = cleaned_path {
+        if !std::path::Path::new(p).exists() {
+            return Err(format!("Folder does not exist: {p}"));
+        }
+    }
     let updated = state
         .settings
         .update(|s| match id.as_str() {
@@ -824,6 +869,10 @@ fn aitracker_set_connection(
             "antigravity" => {
                 s.ai_sources.antigravity_enabled = enabled;
                 s.ai_sources.antigravity_path = cleaned_path;
+            }
+            "custom" => {
+                s.ai_sources.custom_enabled = enabled;
+                s.ai_sources.custom_path = cleaned_path;
             }
             _ => {}
         })
@@ -901,39 +950,16 @@ async fn data_delete(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
     Ok(())
 }
 
-fn sync_edgelight_window(app: &AppHandle) {
+fn sync_edgelight_state(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
     let settings = state.settings.get();
-    let enabled = settings.is_module_enabled("edgelight");
     let fs = state.fullscreen_hidden.load(Ordering::SeqCst);
     let timer = state.timer_engine.snapshot();
     let media_playing = state.media_playing.load(Ordering::SeqCst);
-
-    let active = enabled && !fs;
-    let amber = timer.running
-        && matches!(
-            timer.kind,
-            modules::timers::TimerKind::Pomodoro | modules::timers::TimerKind::Countdown
-        )
-        && timer.seconds <= 60;
-    let mode = if amber { "amber" } else { "accent" };
-
-    if let Some(win) = app.get_webview_window("edgelight") {
-        let _ = win.close();
-    }
-
-    let _ = app.emit_to(
-        "notch",
-        "edgelight://state",
-        serde_json::json!({
-            "active": active,
-            "mode": mode,
-            "style": settings.edgelight_style,
-            "music": media_playing,
-        }),
-    );
+    let payload = modules::edgelight::compute_state(&settings, fs, &timer, media_playing);
+    let _ = app.emit_to("notch", "edgelight://state", payload);
 }
 
 #[tauri::command]
@@ -976,7 +1002,7 @@ fn spawn_event_forwarder(app: AppHandle, bus: EventBus) {
                         "shell://fullscreen-changed",
                         serde_json::json!({ "fullscreen": fullscreen }),
                     );
-                    sync_edgelight_window(&app);
+                    sync_edgelight_state(&app);
                 }
                 Ok(AppEvent::ModuleToggled { id, enabled }) => {
                     let _ = app.emit(
@@ -984,7 +1010,7 @@ fn spawn_event_forwarder(app: AppHandle, bus: EventBus) {
                         serde_json::json!({ "id": id, "enabled": enabled }),
                     );
                     if id == "edgelight" {
-                        sync_edgelight_window(&app);
+                        sync_edgelight_state(&app);
                     }
                 }
                 Ok(AppEvent::ClipboardAdded) => {
@@ -992,7 +1018,7 @@ fn spawn_event_forwarder(app: AppHandle, bus: EventBus) {
                 }
                 Ok(AppEvent::TimerTick(snap)) => {
                     let _ = app.emit("timers://tick", &snap);
-                    sync_edgelight_window(&app);
+                    sync_edgelight_state(&app);
                 }
                 Ok(AppEvent::SysmonUpdated(snap)) => {
                     let _ = app.emit("sysmon://updated", &snap);
@@ -1002,7 +1028,7 @@ fn spawn_event_forwarder(app: AppHandle, bus: EventBus) {
                         state.media_playing.store(info.playing, Ordering::SeqCst);
                     }
                     let _ = app.emit("media://changed", &info);
-                    sync_edgelight_window(&app);
+                    sync_edgelight_state(&app);
                 }
                 Ok(AppEvent::EyesMoved { dx, dy, near }) => {
                     let _ = app.emit(
@@ -1120,6 +1146,14 @@ pub fn run() {
             let sysmon_engine = modules::sysmon::SysmonEngine::default();
             let banner_state = modules::banner::BannerState::default();
             let transfer_engine = modules::transfer::TransferEngine::default();
+            let app_for_transfer = app.handle().clone();
+            transfer_engine.set_on_received(Arc::new(move |filename| {
+                let _ = app_for_transfer.emit("transfer://received", filename);
+            }));
+            let app_for_transfer_lock = app.handle().clone();
+            transfer_engine.set_on_locked(Arc::new(move || {
+                let _ = app_for_transfer_lock.emit("transfer://locked", ());
+            }));
             let ai_skipped = Arc::new(AtomicU64::new(0));
             let fullscreen_hidden = Arc::new(AtomicBool::new(false));
             let registry = ModuleRegistry::new(modules::all_modules(
@@ -1313,6 +1347,9 @@ pub fn run() {
             transfer_start,
             transfer_stop,
             transfer_info,
+            transfer_select_url,
+            transfer_open_receive_dir,
+            transfer_test_connection,
             media_get,
             media_control,
             aitracker_report,

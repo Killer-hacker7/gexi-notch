@@ -51,10 +51,10 @@
     }
   }
 
-  async function savePath(conn: AiToolConnection) {
+  async function savePath(conn: AiToolConnection, clearCustom = false) {
     errorMsg = "";
     try {
-      const draft = (pathDrafts[conn.id] ?? "").trim();
+      const draft = clearCustom ? "" : (pathDrafts[conn.id] ?? "").trim();
       const next = await aitrackerSetConnection(conn.id, conn.enabled, draft || null);
       connections = next;
       syncDrafts(next);
@@ -90,8 +90,14 @@
           <div class="connect-top">
             <div>
               <strong>{conn.name}</strong>
-              <span class="badge" class:ok={conn.detected}>
-                {conn.detected ? `Connected · ${conn.file_count} files` : "Not found"}
+              <span class="badge" class:ok={conn.detected && conn.supports_tokens}>
+                {#if conn.detected && conn.supports_tokens}
+                  Connected · {conn.file_count} files
+                {:else if conn.detected}
+                  No token logs
+                {:else}
+                  Not found
+                {/if}
               </span>
             </div>
             <button
@@ -105,6 +111,7 @@
               {conn.enabled ? "On" : "Off"}
             </button>
           </div>
+          <div class="muted">{conn.status_note}</div>
           <div class="connect-path">
             <input
               type="text"
@@ -114,10 +121,15 @@
               }}
               onpointerdown={() => void notchRequestFocus()}
               onfocus={() => void notchRequestFocus()}
-              placeholder={conn.default_path}
+              placeholder={conn.default_path || "Paste local AI log folder path..."}
               aria-label={`${conn.name} log path`}
             />
             <button type="button" onclick={() => void savePath(conn)}>Scan</button>
+            {#if conn.default_path}
+              <button type="button" onclick={() => void savePath(conn, true)} title="Auto-detect default paths">
+                Auto
+              </button>
+            {/if}
           </div>
         </div>
       {/each}
@@ -162,6 +174,9 @@
     gap: var(--space-2);
     height: 100%;
     min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+    scrollbar-width: thin;
   }
 
   .header,
@@ -202,6 +217,7 @@
     flex-direction: column;
     gap: var(--space-1);
     flex: 1;
+    min-height: 72px;
   }
 
   .row {

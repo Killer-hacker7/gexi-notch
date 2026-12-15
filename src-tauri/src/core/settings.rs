@@ -79,6 +79,8 @@ pub struct AiSourcesConfig {
     pub codex_path: Option<String>,
     pub antigravity_enabled: bool,
     pub antigravity_path: Option<String>,
+    pub custom_enabled: bool,
+    pub custom_path: Option<String>,
 }
 
 impl Default for AiSourcesConfig {
@@ -90,6 +92,8 @@ impl Default for AiSourcesConfig {
             codex_path: None,
             antigravity_enabled: true,
             antigravity_path: None,
+            custom_enabled: false,
+            custom_path: None,
         }
     }
 }
@@ -116,6 +120,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let mut modules = BTreeMap::new();
+        #[cfg(debug_assertions)]
         modules.insert("dummy".to_string(), false);
         Self {
             hotkey: "Ctrl+Shift+Space".to_string(),

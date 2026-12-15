@@ -919,6 +919,34 @@ pub fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Opens an existing directory in Windows Explorer.
+pub fn open_folder_in_explorer(path: &std::path::Path) -> anyhow::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    if !path.is_dir() {
+        anyhow::bail!("Directory does not exist");
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string valid for the duration of `ShellExecuteW`.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        anyhow::bail!("Failed to open folder");
+    }
+    Ok(())
+}
+
 /// Hardware status snapshot (battery, Wi-Fi, volume).
 #[derive(Debug, Clone, Serialize)]
 pub struct HardwareStatus {
@@ -1008,6 +1036,27 @@ fn read_volume_status() -> (Option<u8>, bool) {
     }
 }
 
+pub fn set_system_volume(percent: u8) -> anyhow::Result<()> {
+    let scalar = (percent.min(100) as f32) / 100.0;
+    // SAFETY: Initializes COM on this thread (if not already), sets default audio endpoint volume, and cleans up.
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr.is_ok();
+        let result = (|| -> windows::core::Result<()> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+            endpoint.SetMasterVolumeLevelScalar(scalar, std::ptr::null())?;
+            Ok(())
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result.map_err(|e| anyhow::anyhow!("Failed to set volume: {e}"))
+    }
+}
+
 /// Returns the executable name of the foreground window (e.g. `code.exe`), if any.
 pub fn foreground_app_name() -> Option<String> {
     // SAFETY: Queries foreground window and its owning process image name.
@@ -1074,9 +1123,13 @@ pub struct MediaTrackInfo {
     pub artist: String,
     pub playing: bool,
     pub has_session: bool,
+    pub position_secs: Option<u64>,
+    pub duration_secs: Option<u64>,
+    pub volume_percent: Option<u8>,
 }
 
 pub fn read_media_session() -> MediaTrackInfo {
+    let (volume_percent, _) = read_volume_status();
     let result = (|| -> windows::core::Result<MediaTrackInfo> {
         let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
         let session = mgr.GetCurrentSession()?;
@@ -1086,19 +1139,59 @@ pub fn read_media_session() -> MediaTrackInfo {
         let playback = session.GetPlaybackInfo()?;
         let status = playback.PlaybackStatus()?;
         let playing = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        let (position_secs, duration_secs) = match session.GetTimelineProperties() {
+            Ok(tl) => {
+                let pos = tl
+                    .Position()
+                    .ok()
+                    .map(|t| (t.Duration.max(0) / 10_000_000) as u64);
+                let dur = tl
+                    .EndTime()
+                    .ok()
+                    .map(|t| (t.Duration.max(0) / 10_000_000) as u64)
+                    .filter(|&d| d > 0);
+                (pos, dur)
+            }
+            Err(_) => (None, None),
+        };
         Ok(MediaTrackInfo {
             title,
             artist,
             playing,
             has_session: true,
+            position_secs,
+            duration_secs,
+            volume_percent,
         })
     })();
-    result.unwrap_or_default()
+    match result {
+        Ok(info) => info,
+        Err(_) => MediaTrackInfo {
+            volume_percent,
+            ..Default::default()
+        },
+    }
 }
 
 pub fn control_media_session(action: &str) -> anyhow::Result<()> {
+    if let Some(rest) = action.strip_prefix("volume:") {
+        let pct: u8 = rest
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid volume value"))?;
+        return set_system_volume(pct);
+    }
     let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
     let session = mgr.GetCurrentSession()?;
+    if let Some(rest) = action.strip_prefix("seek:") {
+        let secs: i64 = rest
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid seek position"))?;
+        let ticks = secs.max(0).saturating_mul(10_000_000);
+        let _ = session.TryChangePlaybackPositionAsync(ticks)?.get()?;
+        return Ok(());
+    }
     match action {
         "play_pause" => {
             let _ = session.TryTogglePlayPauseAsync()?.get()?;
